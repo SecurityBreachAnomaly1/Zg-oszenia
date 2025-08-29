@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<title>Operator Dashboard</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+<link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.css"/>
+<style>
+    /* Globalne style */
+    * { box-sizing: border-box; }
+    body, html { margin:0; padding:0; height:100%; font-family:"Times New Roman", serif; background:#121212; color:#ffffff; }
+
+    /* Kontener całej strony: panel + mapa */
+    #container { display:flex; height:100%; width:100%; }
+
+    /* Panel boczny */
+    #sidebar {
+        width:350px;
+        background:#1e1e1e;
+        padding:20px;
+        overflow-y:auto;
+        border-right:2px solid #333;
+        display:flex;
+        flex-direction:column;
+        justify-content:flex-start;
+    }
+    #sidebar h2 { margin-top:0; color:#f0f0f0; font-size:20px; }
+    .info { margin-bottom:15px; font-size:14px; line-height:1.4; }
+    .dialog-box { background:#2a2a2a; padding:10px; border-radius:5px; max-height:200px; overflow-y:auto; margin-top:10px; }
+    .dialog-box p { margin:3px 0; }
+
+    /* Mapa */
+    #map { flex:1; }
+
+    /* Popup zgłoszeń */
+    .popup-content {
+        font-size:14px; color:#fff;
+        background:rgba(30,30,30,0.95); padding:10px;
+        border-radius:6px; min-width:250px;
+    }
+    .popup-content strong { color:#ffcc00; }
+
+    /* Przyciski w popupach */
+    .btn { margin-top:5px; padding:7px 12px; cursor:pointer; border:none; border-radius:4px; font-weight:bold; font-size:13px; }
+    .btn.accept { background:#28a745; color:#fff; }
+    .btn.reject { background:#dc3545; color:#fff; }
+    .btn.done { background:#007bff; color:#fff; margin-top:10px; width:100%; }
+
+    /* Scrollbar dla panelu bocznego */
+    #sidebar::-webkit-scrollbar { width:6px; }
+    #sidebar::-webkit-scrollbar-thumb { background:#555; border-radius:3px; }
+</style>
+</head>
+<body>
+
+<div id="container">
+    <div id="sidebar">
+        <h2>Operator Dashboard</h2>
+        <div class="info" id="statusBox">
+            <strong>Status operatora:</strong><br>
+            Inicjalizacja systemu...
+        </div>
+        <div class="info dialog-box" id="dialogBox">
+            <strong>Historia rozmów:</strong>
+        </div>
+        <button class="btn done" id="doneBtn" style="display:none;">ZREALIZOWANO</button>
+    </div>
+    <div id="map"></div>
+</div>
+
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.min.js"></script>
+
+<script>
+let map, userMarker, routingControl;
+let userLat=50.06143, userLng=19.93658; // domyślna lokalizacja Kraków
+let currentAlertActive=false;
+
+const statusBox = document.getElementById("statusBox");
+const dialogBox = document.getElementById("dialogBox");
+const doneBtn = document.getElementById("doneBtn");
+
+// Profesjonalne zgłoszenia
+const reports = [
+    "Wykryto anomalie elektromagnetyczne o nietypowej częstotliwości w obszarze przemysłowym.",
+    "Zgłoszono obecność niezidentyfikowanego obiektu poruszającego się nieregularnie w sektorze logistycznym.",
+    "Alarm: nagły wzrost promieniowania jonizującego w pobliżu magazynów chemicznych.",
+    "Niepokojące sygnały dźwiękowe w rejonie leśnym mogą wskazywać na nielegalne eksperymenty.",
+    "Wykryto anomalne zakłócenia w sieci dronów autonomicznych.",
+    "Zgłoszenie: nieautoryzowany transport materiałów niebezpiecznych w strefie miejskiej.",
+    "Podejrzane zachowanie obiektu latającego nad osiedlami: nieregularna trajektoria i brak identyfikacji.",
+    "Nagłe wahania pola magnetycznego w sektorze technologicznym, możliwe zagrożenie infrastruktury.",
+    "Zgłoszenie: anomalie termiczne w rejonie zakładów energetycznych.",
+    "Obserwacja nieznanego źródła promieniowania w pobliżu stacji kolejowej, wymagana weryfikacja."
+];
+
+// Losowe statusy operatora
+const randomInfos=[
+    "Łączność stabilna, poziom sygnału 97%",
+    "Monitoring sensoryczny: wszystkie systemy nominalne",
+    "Nieprawidłowości w odczytach kamer dronów",
+    "Ruch drogowy w normie, brak utrudnień",
+    "Wykryto niskie poziomy anomalii magnetycznych w sektorze północnym"
+];
+
+// Aktualizacja panelu bocznego
+function updateSidebar(dialog=[]){
+    const info = randomInfos[Math.floor(Math.random()*randomInfos.length)];
+    let html=`<strong>Status operatora:</strong><br>Aktualna lokalizacja: ${userLat.toFixed(5)}, ${userLng.toFixed(5)}<br>${info}`;
+    statusBox.innerHTML = html;
+
+    let dialogHTML='<strong>Historia rozmów:</strong>';
+    dialog.forEach(line=>{ dialogHTML+=`<p>${line}</p>`; });
+    dialogBox.innerHTML=dialogHTML;
+}
+
+// Inicjalizacja mapy
+function initMap(){
+    map = L.map('map').setView([userLat,userLng],13);
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+        attribution:'&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    userMarker = L.marker([userLat,userLng], {icon:L.icon({iconUrl:"https://cdn-icons-png.flaticon.com/512/149/149059.png", iconSize:[25,25]})}).addTo(map);
+
+    if(navigator.geolocation){
+        navigator.geolocation.watchPosition(pos=>{
+            userLat=pos.coords.latitude;
+            userLng=pos.coords.longitude;
+            userMarker.setLatLng([userLat,userLng]);
+            updateSidebar();
+            if(routingControl){
+                routingControl.setWaypoints([L.latLng(userLat,userLng), routingControl.getWaypoints()[1].latLng]);
+            }
+        }, err=>console.warn("Geolokalizacja nieudana",err));
+    }
+
+    setTimeout(generateAlert,1000);
+}
+
+// Losowe współrzędne w promieniu 5km
+function randomCoords(lat,lng,radiusKm=5){
+    const r=radiusKm/111;
+    const u=Math.random();
+    const v=Math.random();
+    const w=r*Math.sqrt(u);
+    const t=2*Math.PI*v;
+    const x=w*Math.cos(t);
+    const y=w*Math.sin(t);
+    return [lat+y,lng+x];
+}
+
+// Generowanie zgłoszenia
+function generateAlert(){
+    if(currentAlertActive) return;
+
+    const [lat,lng] = randomCoords(userLat,userLng);
+    const description = reports[Math.floor(Math.random()*reports.length)];
+
+    const marker = L.marker([lat,lng], {icon:L.icon({iconUrl:"https://cdn-icons-png.flaticon.com/512/684/684908.png", iconSize:[30,30]})}).addTo(map);
+
+    const dialogSample = [
+        "Dzwoniący: Zauważyłem coś dziwnego w rejonie zakładów przemysłowych.",
+        "Operator: Proszę opisać dokładnie, co Pan/Pani obserwuje.",
+        "Dzwoniący: Obiekt porusza się nieregularnie, migające światła i dziwne dźwięki.",
+        "Operator: Czy jest zagrożenie dla osób postronnych?",
+        "Dzwoniący: Nie mogę tego ocenić, wygląda niebezpiecznie."
+    ];
+
+    const popupContent = document.createElement("div");
+    popupContent.className="popup-content";
+    popupContent.innerHTML=`<strong>Alert:</strong> ${description}<br>`;
+
+    const acceptBtn = document.createElement("button");
+    acceptBtn.textContent="Akceptuj";
+    acceptBtn.className="btn accept";
+    acceptBtn.onclick = ()=>{
+        currentAlertActive=true;
+        map.removeLayer(marker);
+        if(routingControl) map.removeControl(routingControl);
+
+        routingControl = L.Routing.control({
+            waypoints:[L.latLng(userLat,userLng), L.latLng(lat,lng)],
+            routeWhileDragging:false,
+            addWaypoints:false,
+            draggableWaypoints:false,
+            fitSelectedRoutes:true,
+            lineOptions:{styles:[{color:'red', opacity:0.8, weight:5}]}
+        }).addTo(map);
+
+        doneBtn.style.display="block";
+        updateSidebar(dialogSample);
+    };
+
+    const rejectBtn = document.createElement("button");
+    rejectBtn.textContent="Odrzuć";
+    rejectBtn.className="btn reject";
+    rejectBtn.onclick=()=>map.removeLayer(marker);
+
+    popupContent.appendChild(acceptBtn);
+    popupContent.appendChild(rejectBtn);
+    marker.bindPopup(popupContent).openPopup();
+
+    setTimeout(()=>{if(map.hasLayer(marker)) map.removeLayer(marker);},10000);
+
+    const nextDelay = 20000+Math.random()*40000;
+    setTimeout(generateAlert,nextDelay);
+}
+
+// Zakończenie zgłoszenia
+doneBtn.addEventListener("click", ()=>{
+    currentAlertActive=false;
+    if(routingControl) map.removeControl(routingControl);
+    routingControl=null;
+    doneBtn.style.display="none";
+    updateSidebar();
+    setTimeout(generateAlert,1000);
+});
+
+// Start
+initMap();
+</script>
+
+</body>
+</html>
